@@ -12,11 +12,12 @@ button{background:var(--blue);color:#fff;border:0;cursor:pointer;font-weight:500
 form,.panel{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
 form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}label{display:flex;flex-direction:column;font-size:.9rem}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}th{color:var(--green)}
-.chart{max-width:520px;height:260px;margin:12px auto}[hidden]{display:none!important}
+.chart{max-width:520px;height:260px;margin:12px auto}.sports{display:flex;flex-wrap:wrap;gap:12px}.sports button{flex:1 1 200px;padding:36px 12px;font-size:1.4rem;background:var(--green)}[hidden]{display:none!important}
 </style></head><body>
-<header><h1>Attendance Pro</h1><select id="sport" aria-label="Sport"><option>Table tennis<option>Lawn tennis<option>Athletics</select><button id="out" hidden>Sign out</button></header>
+<header><h1>Attendance Pro</h1><select id="sport" aria-label="Sport" hidden><option>Table tennis<option>Lawn tennis<option>Athletics</select><button id="out" hidden>Sign out</button></header>
 <main>
 <form id="login" hidden><label>Email<input name="email" type="email" required></label><label>Password<input name="password" type="password" required></label><button>Sign in</button></form>
+<div id="choose" class="panel" hidden><h2>Choose a sport</h2><div class="sports"><button data-sport="Table tennis">Table tennis</button><button data-sport="Lawn tennis">Lawn tennis</button><button data-sport="Athletics">Athletics</button></div></div>
 <div id="app" hidden><nav id="nav"></nav><div id="view"></div></div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -91,11 +92,10 @@ async function render() {
 
 async function start() {
   const {data:{session}} = await db.auth.getSession();
-  $('#login').hidden = !!session; $('#app').hidden = $('#out').hidden = !session;
+  $('#login').hidden = !!session; $('#out').hidden = !session; $('#choose').hidden = !session; $('#app').hidden = $('#sport').hidden = true;
   if (!session) return;
   role = (await run(db.from('profiles').select('role').eq('id', session.user.id).single())).role;
-  tab = 'Activity report'; render();
-}
+  }
 $('#login').onsubmit = async e => { e.preventDefault(); await run(db.auth.signInWithPassword(Object.fromEntries(new FormData(e.target)))); e.target.reset(); start(); };
 $('#out').onclick = async () => { await db.auth.signOut(); location.reload(); };
 $('#sport').onchange = render;
@@ -104,11 +104,14 @@ $('#view').onsubmit = async e => {
   e.preventDefault();
   const form = new FormData(e.target), row = Object.fromEntries(form), name = e.target.dataset.add;
   if (name === 'players') row.sports = form.getAll('sports'); else row.sport = $('#sport').value;
-  await run(db.from(name).insert(row)); render();
+  const added = await run(db.from(name).insert(row).select().single());
+  if (name === 'activities') { picked.act = added.id; tab = 'Activity report'; }
+  render();
 };
 document.onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.tab) tab = b.dataset.tab;
+  if (b.dataset.sport) { $('#sport').value = b.dataset.sport; tab = 'Activity report'; picked = {}; $('#choose').hidden = true; $('#app').hidden = $('#sport').hidden = false; }
+  else if (b.dataset.tab) tab = b.dataset.tab;
   else if ('save' in b.dataset) { const tr = b.closest('tr'); await run(db.from('attendance').update({status:tr.querySelector('select').value, comment:tr.querySelector('input').value}).eq('id', tr.dataset.id).select().single()); }
   else if (b.dataset.toggle) await run(db.from('players').update({active: b.dataset.active !== 'true'}).eq('id', b.dataset.toggle));
   else if (b.dataset.del) { if (!confirm('Delete this activity and its attendance?')) return; await run(db.from('activities').delete().eq('id', b.dataset.del)); }
