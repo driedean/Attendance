@@ -30,9 +30,9 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const STATUS = ['pending','available','late','absent'], COLORS = ['#b8c4ce','#1f7a5a','#e0a100','#b3403a'];
 const LABEL = s => s === 'pending' ? 'Not marked' : s[0].toUpperCase() + s.slice(1);
-let role = 'player', tab = 'Activity report', picked = {}, charts = [];
+let role = 'player', mySport = null, userId, tab = 'Activity report', picked = {}, charts = [];
 
-const run = async q => { const {data, error} = await q; if (error) { alert(error.message); throw error; } return data; };
+const run = async q => { const {data, error} = await q; if (error) { alert(error.code === '23505' ? 'A player with this name and department is already registered for this sport.' : error.message); throw error; } return data; };
 const table = (heads, rows) => rows.length ? `<div class="panel scroll"><table><tr>${heads.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.join('')}</table></div>` : '<p class="panel">Nothing recorded yet.</p>';
 const field = (label, name, type='text') => `<label>${label}<input name="${name}" type="${type}" required></label>`;
 const count = rows => STATUS.map(s => rows.filter(r => r.status === s).length);
@@ -46,7 +46,7 @@ const chooser = (list, key, text) => {
 
 async function render() {
   const sport = $('#sport').value;
-  const tabs = ['Attendance','Activity report','Player report', ...(role === 'admin' ? ['Players','Activities','Users'] : [])];
+  const tabs = ['Attendance','Activity report','Player report', ...(role !== 'player' ? ['Players','Activities'] : []), ...(role === 'admin' ? ['Users'] : [])];
   $('#nav').innerHTML = tabs.map(t=>`<button class="${t===tab?'on':''}" data-tab="${t}">${t}</button>`).join('');
   const players = await run(db.from('players').select('*').contains('sports',[sport]).order('full_name'));
   const acts = await run(db.from('activities').select('*').eq('sport',sport).order('activity_date',{ascending:false}));
@@ -56,19 +56,19 @@ async function render() {
     const list = [{id:0}, ...acts];
     html = chooser(list, 'att', a => a.id ? `${a.activity_date}: ${a.type} at ${a.venue}` : 'All activities');
     const rows = await fetchAttendance(sport, Number(picked.att));
-    const edit = role !== 'player';
+    const edit = role === 'admin' || (role === 'captain' && mySport === sport);
     const lines = [];
     let last;
     rows.forEach(r => {
       const a = r.activities;
-      if (a.id !== last) lines.push(`<tr><th colspan="5">${a.activity_date}: ${esc(a.type)} at ${esc(a.venue)} (coach ${esc(a.coach)}, ${a.duration_minutes} min)</th></tr>`);
+      if (a.id !== last) lines.push(`<tr><th colspan="6">${a.activity_date}: ${esc(a.type)} at ${esc(a.venue)} (coach ${esc(a.coach)}, ${a.duration_minutes} min) ${edit ? `<button data-saveall="${a.id}">Save all</button>` : ''}</th></tr>`);
       last = a.id;
-      lines.push(`<tr data-id="${r.id}" data-status="${r.status}" data-comment="${esc(r.comment)}"><td>${esc(r.players.full_name)}</td><td>${esc(r.players.department)}</td>
+      lines.push(`<tr data-id="${r.id}" data-act="${a.id}" data-status="${r.status}" data-comment="${esc(r.comment)}"><td>${esc(r.players.full_name)}</td><td>${esc(r.players.department)}</td>
         <td>${edit ? `<select>${STATUS.map(s=>`<option value="${s}" ${s===r.status?'selected':''}>${LABEL(s)}</option>`).join('')}</select>` : LABEL(r.status)}</td>
         <td>${edit ? `<input value="${esc(r.comment)}">` : esc(r.comment)}</td>
-        <td>${r.updated_at ? new Date(r.updated_at).toLocaleString() + '<br>' + esc(r.updated_by) : ''}</td></tr>`);
+        <td>${r.updated_at ? new Date(r.updated_at).toLocaleString() + '<br>' + esc(r.updated_by) : ''}</td><td>${edit ? '<button data-save>Save</button>' : ''}</td></tr>`);
     });
-    html += `<p>${edit ? '<button data-saveall>Save all</button> ' : ''}<button data-export>Export to Excel</button></p>` + table(['Player','Department','Status','Comment','Last updated'], lines);
+    html += `<p><button data-export>Export to Excel</button></p>` + table(['Player','Department','Status','Comment','Last updated',''], lines);
   } else if (tab === 'Activity report') {
     html = chooser(acts, 'act', a => `${a.activity_date}: ${a.type} at ${a.venue}`);
     const a = acts.find(i => i.id == picked.act);
@@ -94,15 +94,18 @@ async function render() {
     }
   } else if (tab === 'Players') {
     html = `<form data-add="players">${field('Full name','full_name')}${field('Department','department')}${field('Date joined','date_joined','date')}
-      <label>Sports (Ctrl/Cmd-click for several)<select name="sports" multiple required>${[...$('#sport').options].map(o=>`<option ${o.value===sport?'selected':''}>${o.value}</option>`).join('')}</select></label><button>Add player</button></form><div class="panel"><b>Add many players from Excel</b><p>Fill in the template, then choose the file. Leave Sports blank to use ${sport}.</p><button data-template>Download template</button> <input type="file" id="import" accept=".xlsx,.xls,.csv"></div>`
-      + table(['Name','Department','Joined','Status'], players.map(p=>`<tr><td>${esc(p.full_name)}</td><td>${esc(p.department)}</td><td>${p.date_joined}</td><td><button data-toggle="${p.id}" data-active="${p.active}">${p.active?'Deactivate':'Reactivate'}</button></td></tr>`));
+      <button>Add player</button></form><div class="panel"><b>Add many players from Excel</b><p>Fill in the template, then choose the file. Everyone in the file is added to ${sport}.</p><button data-template>Download template</button> <input type="file" id="import" accept=".xlsx,.xls,.csv"></div>`
+      + table(['Name','Department','Joined','Status'], players.map(p=>`<tr><td>${esc(p.full_name)}</td><td>${esc(p.department)}</td><td>${p.date_joined}</td><td>${role === 'admin' ? `<button data-toggle="${p.id}" data-active="${p.active}">${p.active?'Deactivate':'Reactivate'}</button>` : p.active ? 'Active' : 'Inactive'}</td></tr>`));
   } else if (tab === 'Users') {
-    const users = await run(db.from('profiles').select('full_name, role').order('full_name'));
-    html = `<form data-add="users">${field('Full name','full_name')}${field('Email','email','email')}<label>Password (6+ characters)<input name="password" type="password" minlength="6" autocomplete="new-password" required></label><label>Role<select name="role"><option value="player">Player (view only)</option><option value="captain">Captain</option><option value="admin">Admin</option></select></label><button>Add user</button></form>`
-      + table(['Name','Role'], users.map(u=>`<tr><td>${esc(u.full_name)}</td><td>${u.role}</td></tr>`));
+    const users = await run(db.from('profiles').select('id, full_name, role, sport').order('full_name'));
+    const sports = [...$('#sport').options].map(o => o.value);
+    const pickSport = chosen => `<select name="sport">${sports.map(x=>`<option ${x===chosen?'selected':''}>${x}</option>`).join('')}</select>`;
+    const pickRole = chosen => `<select name="role">${['player','captain','admin'].map(x=>`<option value="${x}" ${x===chosen?'selected':''}>${x === 'player' ? 'Player (view only)' : LABEL(x)}</option>`).join('')}</select>`;
+    html = `<form data-add="users">${field('Full name','full_name')}${field('Email','email','email')}<label>Password (6+ characters)<input name="password" type="password" minlength="6" autocomplete="new-password" required></label><label>Role${pickRole('player')}</label><label>Sport (captains only)${pickSport(sport)}</label><button>Add user</button></form>`
+      + table(['Name','Role','Captain’s sport',''], users.map(u=>`<tr><td>${esc(u.full_name)}</td><td>${pickRole(u.role)}</td><td>${pickSport(u.sport || sport)}</td><td>${u.id === userId ? 'You' : `<button data-user="${u.id}">Save</button>`}</td></tr>`));
   } else {
     html = `<form data-add="activities"><label>Type<select name="type"><option>Training<option>Tournament<option>Game<option>Friendly<option>Other</select></label>${field('Date','activity_date','date')}${field('Venue','venue')}${field('Coach','coach')}${field('Duration (minutes)','duration_minutes','number')}<button>Add ${sport.toLowerCase()} activity</button></form>`
-      + table(['Date','Type','Venue','Coach',''], acts.map(a=>`<tr><td>${a.activity_date}</td><td>${esc(a.type)}</td><td>${esc(a.venue)}</td><td>${esc(a.coach)}</td><td><button data-del="${a.id}">Delete</button></td></tr>`));
+      + table(['Date','Type','Venue','Coach',''], acts.map(a=>`<tr><td>${a.activity_date}</td><td>${esc(a.type)}</td><td>${esc(a.venue)}</td><td>${esc(a.coach)}</td><td>${role === 'admin' ? `<button data-del="${a.id}">Delete</button>` : ''}</td></tr>`));
   }
   charts.forEach(c => c.destroy()); charts = [];
   $('#view').innerHTML = html; after();
@@ -112,7 +115,13 @@ async function start() {
   const {data:{session}} = await db.auth.getSession();
   $('#login').hidden = !!session; $('#out').hidden = !session; $('#choose').hidden = !session; $('#app').hidden = $('#sport').hidden = true;
   if (!session) return;
-  role = (await run(db.from('profiles').select('role').eq('id', session.user.id).single())).role;
+  const me = await run(db.from('profiles').select('role, sport').eq('id', session.user.id).single());
+  role = me.role; mySport = me.sport; userId = session.user.id;
+  if (role === 'captain') {
+    $('#choose').hidden = true;
+    if (!mySport) return alert('No sport is assigned to you yet. Ask the admin.');
+    $('#sport').value = mySport; tab = 'Attendance'; $('#app').hidden = false; render();
+  }
   }
 $('#login').onsubmit = async e => { e.preventDefault(); await run(db.auth.signInWithPassword(Object.fromEntries(new FormData(e.target)))); e.target.reset(); start(); };
 $('#out').onclick = async () => { await db.auth.signOut(); location.reload(); };
@@ -128,18 +137,21 @@ $('#view').onsubmit = async e => {
     alert(out.error || 'User added.');
     return render();
   }
-  if (name === 'players') row.sports = form.getAll('sports'); else row.sport = $('#sport').value;
+  if (name === 'players') { row.full_name = row.full_name.trim().replace(/\s+/g, ' '); row.department = row.department.trim().replace(/\s+/g, ' '); row.sports = [$('#sport').value]; } else row.sport = $('#sport').value;
   const added = await run(db.from(name).insert(row).select().single());
   if (name === 'activities') { picked.act = added.id; tab = 'Attendance'; }
   render();
 };
-async function saveAll() {
-  const changed = [...document.querySelectorAll('tr[data-id]')].map(tr => ({tr, status: tr.querySelector('select').value, comment: tr.querySelector('input').value}))
-    .filter(c => c.status !== c.tr.dataset.status || c.comment !== c.tr.dataset.comment);
-  const results = await Promise.all(changed.map(c => db.from('attendance').update({status: c.status, comment: c.comment}).eq('id', c.tr.dataset.id).select().single()));
-  const failed = results.filter(r => r.error);
-  if (failed.length) { alert(`${failed.length} of ${changed.length} rows were not saved: ${failed[0].error.message}`); document.querySelector('[data-saveall]').disabled = false; throw failed[0].error; }
-  alert(changed.length ? `Saved ${changed.length} change(s).` : 'No changes to save.');
+async function saveRows(trs) {
+  let failed = 0, message = '';
+  await Promise.all(trs.map(async tr => {
+    const status = tr.querySelector('select').value, comment = tr.querySelector('input').value;
+    const {data, error} = await db.from('attendance').update({status, comment}).eq('id', tr.dataset.id).select().single();
+    if (error) { failed++; message = error.message; return; }
+    tr.dataset.status = status; tr.dataset.comment = comment;
+    tr.cells[4].innerHTML = new Date(data.updated_at).toLocaleString() + '<br>' + esc(data.updated_by);
+  }));
+  alert(failed ? `${failed} row(s) not saved: ${message}` : trs.length ? `Saved ${trs.length} record(s).` : 'No changes to save.');
 }
 async function fetchAttendance(sport, actId) {
   const rows = [];
@@ -167,26 +179,25 @@ async function exportExcel() {
 }
 function template() {
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Full name','Department','Date joined','Sports']]), 'Players');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Full name','Department','Date joined']]), 'Players');
   XLSX.writeFile(book, 'players-template.xlsx');
 }
 async function importPlayers(file) {
   const book = XLSX.read(await file.arrayBuffer(), {raw: true});
   const data = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {defval: ''});
-  const key = (n, d) => `${n}|${d}`.toLowerCase();
-  const seen = new Set((await run(db.from('players').select('full_name, department'))).map(p => key(p.full_name, p.department)));
-  const names = [...$('#sport').options].map(o => o.value), add = [], bad = [];
+  const sport = $('#sport').value, key = (...parts) => parts.map(x => x.trim().replace(/\s+/g, ' ')).join('|').toLowerCase();
+  const seen = new Set((await run(db.from('players').select('full_name, department').contains('sports', [sport]))).map(p => key(p.full_name, p.department)));
+  const add = [], bad = [];
   let skipped = 0;
   data.forEach((r, i) => {
     const full_name = String(r['Full name'] ?? '').trim(), department = String(r.Department ?? '').trim();
     let date_joined = String(r['Date joined'] ?? '').trim();
     if (typeof r['Date joined'] === 'number') { const d = XLSX.SSF.parse_date_code(r['Date joined']); date_joined = [d.y, d.m, d.d].map(n => String(n).padStart(2,'0')).join('-'); }
-    const given = String(r.Sports || $('#sport').value).split(/[,;]/).map(x => x.trim()).filter(Boolean);
-    const sports = given.map(g => names.find(n => n.toLowerCase() === g.toLowerCase()));
-    if (!full_name || !department || !/^\d{4}-\d{2}-\d{2}$/.test(date_joined) || !sports.length || sports.includes(undefined)) return bad.push(i + 2);
+    const other = String(r.Sports || sport).trim().toLowerCase() !== sport.toLowerCase();
+    if (!full_name || !department || other || !/^\d{4}-\d{2}-\d{2}$/.test(date_joined)) return bad.push(i + 2);
     if (seen.has(key(full_name, department))) return skipped++;
     seen.add(key(full_name, department));
-    add.push({full_name, department, date_joined, sports});
+    add.push({full_name, department, date_joined, sports: [sport]});
   });
   if (bad.length) return alert(`Nothing was imported. Fix row(s) ${bad.slice(0,15).join(', ')}. Dates should be Excel dates or YYYY-MM-DD.`);
   if (add.length) await run(db.from('players').insert(add));
@@ -197,7 +208,9 @@ document.onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.sport) { $('#sport').value = b.dataset.sport; tab = 'Attendance'; picked = {}; $('#choose').hidden = true; $('#app').hidden = $('#sport').hidden = false; }
   else if (b.dataset.tab) tab = b.dataset.tab;
-  else if ('saveall' in b.dataset) { b.disabled = true; await saveAll(); }
+  else if ('save' in b.dataset) return saveRows([b.closest('tr')]);
+  else if (b.dataset.saveall) return saveRows([...document.querySelectorAll(`tr[data-act="${b.dataset.saveall}"]`)].filter(tr => tr.querySelector('select').value !== tr.dataset.status || tr.querySelector('input').value !== tr.dataset.comment));
+  else if (b.dataset.user) { const tr = b.closest('tr'), r = tr.querySelector('[name=role]').value; await run(db.from('profiles').update({role: r, sport: r === 'captain' ? tr.querySelector('[name=sport]').value : null}).eq('id', b.dataset.user).select().single()); alert('User updated.'); }
   else if ('export' in b.dataset) return exportExcel();
   else if ('template' in b.dataset) return template();
   else if (b.dataset.toggle) await run(db.from('players').update({active: b.dataset.active !== 'true'}).eq('id', b.dataset.toggle));
