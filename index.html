@@ -22,6 +22,7 @@ form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}label{display:flex;fle
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script src="config.js"></script>
 <script>
 const db = supabase.createClient(CONFIG.url, CONFIG.key);
@@ -45,25 +46,38 @@ const chooser = (list, key, text) => {
 
 async function render() {
   const sport = $('#sport').value;
-  const tabs = ['Activity report','Player report', ...(role === 'admin' ? ['Players','Activities'] : [])];
+  const tabs = ['Attendance','Activity report','Player report', ...(role === 'admin' ? ['Players','Activities','Users'] : [])];
   $('#nav').innerHTML = tabs.map(t=>`<button class="${t===tab?'on':''}" data-tab="${t}">${t}</button>`).join('');
   const players = await run(db.from('players').select('*').contains('sports',[sport]).order('full_name'));
   const acts = await run(db.from('activities').select('*').eq('sport',sport).order('activity_date',{ascending:false}));
   let html = '', after = () => {};
 
-  if (tab === 'Activity report') {
+  if (tab === 'Attendance') {
+    const list = [{id:0}, ...acts];
+    html = chooser(list, 'att', a => a.id ? `${a.activity_date}: ${a.type} at ${a.venue}` : 'All activities');
+    const rows = await fetchAttendance(sport, Number(picked.att));
+    const edit = role !== 'player';
+    const lines = [];
+    let last;
+    rows.forEach(r => {
+      const a = r.activities;
+      if (a.id !== last) lines.push(`<tr><th colspan="5">${a.activity_date}: ${esc(a.type)} at ${esc(a.venue)} (coach ${esc(a.coach)}, ${a.duration_minutes} min)</th></tr>`);
+      last = a.id;
+      lines.push(`<tr data-id="${r.id}" data-status="${r.status}" data-comment="${esc(r.comment)}"><td>${esc(r.players.full_name)}</td><td>${esc(r.players.department)}</td>
+        <td>${edit ? `<select>${STATUS.map(s=>`<option value="${s}" ${s===r.status?'selected':''}>${LABEL(s)}</option>`).join('')}</select>` : LABEL(r.status)}</td>
+        <td>${edit ? `<input value="${esc(r.comment)}">` : esc(r.comment)}</td>
+        <td>${r.updated_at ? new Date(r.updated_at).toLocaleString() + '<br>' + esc(r.updated_by) : ''}</td></tr>`);
+    });
+    html += `<p>${edit ? '<button data-saveall>Save all</button> ' : ''}<button data-export>Export to Excel</button></p>` + table(['Player','Department','Status','Comment','Last updated'], lines);
+  } else if (tab === 'Activity report') {
     html = chooser(acts, 'act', a => `${a.activity_date}: ${a.type} at ${a.venue}`);
     const a = acts.find(i => i.id == picked.act);
     if (!a) html = '<p class="panel">No activities for this sport yet.</p>';
     else {
-      const rows = await run(db.from('attendance').select('*, players(full_name, department)').eq('activity_id', a.id).order('id'));
-      const edit = role !== 'player';
+      const rows = await fetchAttendance(sport, a.id);
       const attended = rows.filter(r => r.status === 'available' || r.status === 'late');
       html += `<div class="panel"><b>${esc(a.type)}</b> on ${a.activity_date}<br>Venue: ${esc(a.venue)}. Coach: ${esc(a.coach)}. Duration: ${a.duration_minutes} minutes.<br>${summary(rows)}<br><b>Attended (${attended.length}):</b> ${attended.map(r=>esc(r.players.full_name)).join(', ') || 'none yet'}<div class="chart"><canvas id="c1"></canvas></div></div>`;
-      html += table(['Player','Department','Status','Comment','Last updated'], rows.map(r => `<tr data-id="${r.id}"><td>${esc(r.players.full_name)}</td><td>${esc(r.players.department)}</td>
-        <td>${edit ? `<select>${STATUS.map(s=>`<option value="${s}" ${s===r.status?'selected':''}>${LABEL(s)}</option>`).join('')}</select>` : LABEL(r.status)}</td>
-        <td>${edit ? `<input value="${esc(r.comment)}">` : esc(r.comment)}</td>
-        <td>${r.updated_at ? new Date(r.updated_at).toLocaleString() + '<br>' + esc(r.updated_by) : ''}${edit ? ' <button data-save>Save</button>' : ''}</td></tr>`));
+      html += table(['Player','Department','Status','Comment'], rows.map(r => `<tr><td>${esc(r.players.full_name)}</td><td>${esc(r.players.department)}</td><td>${LABEL(r.status)}</td><td>${esc(r.comment)}</td></tr>`));
       after = () => doughnut('c1', rows);
     }
   } else if (tab === 'Player report') {
@@ -80,8 +94,12 @@ async function render() {
     }
   } else if (tab === 'Players') {
     html = `<form data-add="players">${field('Full name','full_name')}${field('Department','department')}${field('Date joined','date_joined','date')}
-      <label>Sports (Ctrl/Cmd-click for several)<select name="sports" multiple required>${[...$('#sport').options].map(o=>`<option ${o.value===sport?'selected':''}>${o.value}</option>`).join('')}</select></label><button>Add player</button></form>`
+      <label>Sports (Ctrl/Cmd-click for several)<select name="sports" multiple required>${[...$('#sport').options].map(o=>`<option ${o.value===sport?'selected':''}>${o.value}</option>`).join('')}</select></label><button>Add player</button></form><div class="panel"><b>Add many players from Excel</b><p>Fill in the template, then choose the file. Leave Sports blank to use ${sport}.</p><button data-template>Download template</button> <input type="file" id="import" accept=".xlsx,.xls,.csv"></div>`
       + table(['Name','Department','Joined','Status'], players.map(p=>`<tr><td>${esc(p.full_name)}</td><td>${esc(p.department)}</td><td>${p.date_joined}</td><td><button data-toggle="${p.id}" data-active="${p.active}">${p.active?'Deactivate':'Reactivate'}</button></td></tr>`));
+  } else if (tab === 'Users') {
+    const users = await run(db.from('profiles').select('full_name, role').order('full_name'));
+    html = `<form data-add="users">${field('Full name','full_name')}${field('Email','email','email')}<label>Password (6+ characters)<input name="password" type="password" minlength="6" autocomplete="new-password" required></label><label>Role<select name="role"><option value="player">Player (view only)</option><option value="captain">Captain</option><option value="admin">Admin</option></select></label><button>Add user</button></form>`
+      + table(['Name','Role'], users.map(u=>`<tr><td>${esc(u.full_name)}</td><td>${u.role}</td></tr>`));
   } else {
     html = `<form data-add="activities"><label>Type<select name="type"><option>Training<option>Tournament<option>Game<option>Friendly<option>Other</select></label>${field('Date','activity_date','date')}${field('Venue','venue')}${field('Coach','coach')}${field('Duration (minutes)','duration_minutes','number')}<button>Add ${sport.toLowerCase()} activity</button></form>`
       + table(['Date','Type','Venue','Coach',''], acts.map(a=>`<tr><td>${a.activity_date}</td><td>${esc(a.type)}</td><td>${esc(a.venue)}</td><td>${esc(a.coach)}</td><td><button data-del="${a.id}">Delete</button></td></tr>`));
@@ -99,20 +117,89 @@ async function start() {
 $('#login').onsubmit = async e => { e.preventDefault(); await run(db.auth.signInWithPassword(Object.fromEntries(new FormData(e.target)))); e.target.reset(); start(); };
 $('#out').onclick = async () => { await db.auth.signOut(); location.reload(); };
 $('#sport').onchange = render;
-$('#view').onchange = e => { if (e.target.id === 'pick') { picked[e.target.dataset.key] = e.target.value; render(); } };
+$('#view').onchange = async e => { if (e.target.id === 'import' && e.target.files[0]) { await importPlayers(e.target.files[0]); e.target.value = ''; } else if (e.target.id === 'pick') { picked[e.target.dataset.key] = e.target.value; render(); } };
 $('#view').onsubmit = async e => {
   e.preventDefault();
   const form = new FormData(e.target), row = Object.fromEntries(form), name = e.target.dataset.add;
+  if (name === 'users') {
+    const {data:{session}} = await db.auth.getSession();
+    const res = await fetch('/.netlify/functions/add-user', {method:'POST', headers:{Authorization:'Bearer ' + session.access_token, 'Content-Type':'application/json'}, body:JSON.stringify(row)});
+    const out = await res.json().catch(() => ({error:'The user service did not respond. Check the Netlify function was deployed.'}));
+    alert(out.error || 'User added.');
+    return render();
+  }
   if (name === 'players') row.sports = form.getAll('sports'); else row.sport = $('#sport').value;
   const added = await run(db.from(name).insert(row).select().single());
-  if (name === 'activities') { picked.act = added.id; tab = 'Activity report'; }
+  if (name === 'activities') { picked.act = added.id; tab = 'Attendance'; }
   render();
 };
+async function saveAll() {
+  const changed = [...document.querySelectorAll('tr[data-id]')].map(tr => ({tr, status: tr.querySelector('select').value, comment: tr.querySelector('input').value}))
+    .filter(c => c.status !== c.tr.dataset.status || c.comment !== c.tr.dataset.comment);
+  const results = await Promise.all(changed.map(c => db.from('attendance').update({status: c.status, comment: c.comment}).eq('id', c.tr.dataset.id).select().single()));
+  const failed = results.filter(r => r.error);
+  if (failed.length) { alert(`${failed.length} of ${changed.length} rows were not saved: ${failed[0].error.message}`); document.querySelector('[data-saveall]').disabled = false; throw failed[0].error; }
+  alert(changed.length ? `Saved ${changed.length} change(s).` : 'No changes to save.');
+}
+async function fetchAttendance(sport, actId) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    let q = db.from('attendance').select('*, players(full_name, department), activities!inner(*)').eq('activities.sport', sport);
+    if (actId) q = q.eq('activity_id', actId);
+    const page = await run(q.order('id').range(from, from + 999));
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return rows.sort((a,b) => b.activities.activity_date.localeCompare(a.activities.activity_date) || a.activity_id - b.activity_id || a.players.full_name.localeCompare(b.players.full_name));
+}
+async function exportExcel() {
+  const sport = $('#sport').value, rows = await fetchAttendance(sport, Number(picked.att));
+  if (!rows.length) return alert('No attendance to export.');
+  const list = rows.map(r => ({Date: r.activities.activity_date, Activity: r.activities.type, Venue: r.activities.venue, Coach: r.activities.coach, 'Duration (min)': r.activities.duration_minutes,
+    Player: r.players.full_name, Department: r.players.department, Status: LABEL(r.status), Comment: r.comment || '', 'Updated at': r.updated_at ? new Date(r.updated_at).toLocaleString() : '', 'Updated by': r.updated_by || ''}));
+  const acts = [...new Map(rows.map(r => [r.activity_id, r.activities])).values()].reverse();
+  const people = [...new Map(rows.map(r => [r.player_id, r.players])).entries()].sort((a,b) => a[1].full_name.localeCompare(b[1].full_name));
+  const grid = [['Player','Department', ...acts.map(a => `${a.activity_date} ${a.type}`)], ...people.map(([id, p]) => [p.full_name, p.department, ...acts.map(a => { const r = rows.find(x => x.player_id === id && x.activity_id === a.id); return r ? LABEL(r.status) : ''; })])];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(list), 'Attendance');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(grid), 'Register');
+  XLSX.writeFile(book, `attendance-${sport.replace(' ','-').toLowerCase()}.xlsx`);
+}
+function template() {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Full name','Department','Date joined','Sports']]), 'Players');
+  XLSX.writeFile(book, 'players-template.xlsx');
+}
+async function importPlayers(file) {
+  const book = XLSX.read(await file.arrayBuffer(), {raw: true});
+  const data = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {defval: ''});
+  const key = (n, d) => `${n}|${d}`.toLowerCase();
+  const seen = new Set((await run(db.from('players').select('full_name, department'))).map(p => key(p.full_name, p.department)));
+  const names = [...$('#sport').options].map(o => o.value), add = [], bad = [];
+  let skipped = 0;
+  data.forEach((r, i) => {
+    const full_name = String(r['Full name'] ?? '').trim(), department = String(r.Department ?? '').trim();
+    let date_joined = String(r['Date joined'] ?? '').trim();
+    if (typeof r['Date joined'] === 'number') { const d = XLSX.SSF.parse_date_code(r['Date joined']); date_joined = [d.y, d.m, d.d].map(n => String(n).padStart(2,'0')).join('-'); }
+    const given = String(r.Sports || $('#sport').value).split(/[,;]/).map(x => x.trim()).filter(Boolean);
+    const sports = given.map(g => names.find(n => n.toLowerCase() === g.toLowerCase()));
+    if (!full_name || !department || !/^\d{4}-\d{2}-\d{2}$/.test(date_joined) || !sports.length || sports.includes(undefined)) return bad.push(i + 2);
+    if (seen.has(key(full_name, department))) return skipped++;
+    seen.add(key(full_name, department));
+    add.push({full_name, department, date_joined, sports});
+  });
+  if (bad.length) return alert(`Nothing was imported. Fix row(s) ${bad.slice(0,15).join(', ')}. Dates should be Excel dates or YYYY-MM-DD.`);
+  if (add.length) await run(db.from('players').insert(add));
+  alert(`Imported ${add.length} player(s). Skipped ${skipped} already listed.`);
+  render();
+}
 document.onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.sport) { $('#sport').value = b.dataset.sport; tab = 'Activity report'; picked = {}; $('#choose').hidden = true; $('#app').hidden = $('#sport').hidden = false; }
+  if (b.dataset.sport) { $('#sport').value = b.dataset.sport; tab = 'Attendance'; picked = {}; $('#choose').hidden = true; $('#app').hidden = $('#sport').hidden = false; }
   else if (b.dataset.tab) tab = b.dataset.tab;
-  else if ('save' in b.dataset) { const tr = b.closest('tr'); await run(db.from('attendance').update({status:tr.querySelector('select').value, comment:tr.querySelector('input').value}).eq('id', tr.dataset.id).select().single()); }
+  else if ('saveall' in b.dataset) { b.disabled = true; await saveAll(); }
+  else if ('export' in b.dataset) return exportExcel();
+  else if ('template' in b.dataset) return template();
   else if (b.dataset.toggle) await run(db.from('players').update({active: b.dataset.active !== 'true'}).eq('id', b.dataset.toggle));
   else if (b.dataset.del) { if (!confirm('Delete this activity and its attendance?')) return; await run(db.from('activities').delete().eq('id', b.dataset.del)); }
   else return;
