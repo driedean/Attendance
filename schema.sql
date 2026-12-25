@@ -74,3 +74,35 @@ create policy mark on attendance for update to authenticated using (my_role() in
 grant select on profiles to authenticated;
 grant select, insert, update, delete on players, activities to authenticated;
 grant select, update on attendance to authenticated;
+
+-- A new or changed player gets entries for activities dated on or after their joining date
+create or replace function fill_player() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.active then
+    insert into attendance (activity_id, player_id)
+    select a.id, new.id from activities a
+    where a.sport = any(new.sports) and a.activity_date >= new.date_joined
+    on conflict (activity_id, player_id) do nothing;
+  end if;
+  return new;
+end $$;
+drop trigger if exists on_player on players;
+create trigger on_player after insert or update of active, sports, date_joined on players
+for each row execute function fill_player();
+
+-- A new activity gets entries for all active players of that sport
+create or replace function fill_register() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into attendance (activity_id, player_id)
+  select new.id, id from players where active and new.sport = any(sports)
+  on conflict (activity_id, player_id) do nothing;
+  return new;
+end $$;
+drop trigger if exists on_activity on activities;
+create trigger on_activity after insert on activities for each row execute function fill_register();
+
+-- Fill in entries missing for records you already added
+insert into attendance (activity_id, player_id)
+select a.id, p.id from activities a join players p on a.sport = any(p.sports)
+where p.active and a.activity_date >= p.date_joined
+on conflict (activity_id, player_id) do nothing;
